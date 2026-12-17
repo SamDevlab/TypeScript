@@ -212,14 +212,26 @@ func (h *affectedFilesHandler) handleDtsMayChangeOfAffectedFile(dtsMayChange dts
 	// Since isolated modules dont change js files, files affected by change in signature is itself
 	// But we need to cleanup semantic diagnostics and queue dts emit for affected files
 	if h.program.snapshot.options.IsolatedModules.IsTrue() {
+		affectedHasTypeOnlyExport := false
+		if affectedFile.Symbol != nil {
+			for _, exported := range affectedFile.Symbol.Exports().All() {
+				if exported.Flags()&ast.SymbolFlagsValue == 0 {
+					affectedHasTypeOnlyExport = true
+					break
+				}
+			}
+		}
 		h.forEachFileReferencedBy(
 			affectedFile,
 			func(currentFile *ast.SourceFile, currentPath tspath.PathKey) (queueForFile bool, fastReturn bool) {
-				if h.handleDtsMayChangeOfGlobalScope(dtsMayChange, currentPath /*invalidateJsFiles*/, false) {
+				prevDiags, hasPrevDiags := h.program.snapshot.semanticDiagnosticsPerFile.Load(currentPath)
+				hadPrevSemanticDiags := hasPrevDiags && prevDiags != nil && (len(prevDiags.diagnostics) > 0 || len(prevDiags.buildInfoDiagnostics) > 0)
+				invalidateRefJs := fileHasNonTypeOnlyExport(currentFile) && (affectedHasTypeOnlyExport || hadPrevSemanticDiags)
+				if h.handleDtsMayChangeOfGlobalScope(dtsMayChange, currentPath, invalidateRefJs) {
 					return false, true
 				}
-				h.handleDtsMayChangeOf(dtsMayChange, currentPath /*invalidateJsFiles*/, false)
-				if h.isChangedSignature(currentPath) {
+				h.handleDtsMayChangeOf(dtsMayChange, currentPath, invalidateRefJs)
+				if h.isChangedSignature(currentPath) || invalidateRefJs {
 					return true, false
 				}
 				return false, false
@@ -263,32 +275,64 @@ func (h *affectedFilesHandler) handleDtsMayChangeOfAffectedFile(dtsMayChange dts
 		if h.handleDtsMayChangeOfGlobalScope(dtsMayChange, fileReferencingChangedFile, invalidateJsFiles) {
 			return
 		}
+		refFile := h.program.program.GetSourceFileByPath(fileReferencingChangedFile)
+		invalidateChainReexports := !invalidateJsFiles && fileHasNonTypeOnlyExport(refFile)
 		// Since references of changed file = affected files - we would have already handled d.ts emit and semantic diagnostics
 		// for those files. Now we need to handle files referencing those affected files to ensure correctness.
 		for fileReferencingAffectedFile := range h.program.snapshot.referencedMap.getReferencedBy(fileReferencingChangedFile) {
-			if h.handleDtsMayChangeOfFileAndReferences(dtsMayChange, fileReferencingAffectedFile, invalidateJsFiles) {
+			if h.handleDtsMayChangeOfFileAndReferences(dtsMayChange, fileReferencingAffectedFile, invalidateJsFiles, invalidateChainReexports) {
 				return
 			}
 		}
 	}
 }
 
-func (h *affectedFilesHandler) handleDtsMayChangeOfFileAndReferences(dtsMayChange dtsMayChange, filePath tspath.PathKey, invalidateJsFiles bool) bool {
-	if existing, loaded := h.seenFileAndReferences.LoadOrStore(filePath, invalidateJsFiles); loaded && (existing || !invalidateJsFiles) {
+func fileHasNonTypeOnlyExport(file *ast.SourceFile) bool {
+	if file == nil {
 		return false
-	} else if loaded && invalidateJsFiles {
+	}
+	for _, stmt := range file.Statements.Nodes {
+		if stmt.Kind == ast.KindExportDeclaration {
+			decl := stmt.AsExportDeclaration()
+			if !decl.IsTypeOnly {
+				if decl.ExportClause == nil {
+					return true
+				}
+				if decl.ExportClause.Kind == ast.KindNamedExports {
+					for _, spec := range decl.ExportClause.AsNamedExports().Elements.Nodes {
+						if !spec.AsExportSpecifier().IsTypeOnly {
+							return true
+						}
+					}
+				} else {
+					return true
+				}
+			}
+		} else if stmt.Kind == ast.KindExportAssignment {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *affectedFilesHandler) handleDtsMayChangeOfFileAndReferences(dtsMayChange dtsMayChange, filePath tspath.PathKey, invalidateJsFiles bool, invalidateReexports bool) bool {
+	file := h.program.program.GetSourceFileByPath(filePath)
+	emitJs := invalidateJsFiles || (invalidateReexports && fileHasNonTypeOnlyExport(file))
+	if existing, loaded := h.seenFileAndReferences.LoadOrStore(filePath, emitJs); loaded && (existing || !emitJs) {
+		return false
+	} else if loaded && emitJs {
 		h.seenFileAndReferences.Store(filePath, true)
 	}
 
-	if h.handleDtsMayChangeOfGlobalScope(dtsMayChange, filePath, invalidateJsFiles) {
+	if h.handleDtsMayChangeOfGlobalScope(dtsMayChange, filePath, emitJs) {
 		return true
 	}
-	h.handleDtsMayChangeOf(dtsMayChange, filePath, invalidateJsFiles)
+	h.handleDtsMayChangeOf(dtsMayChange, filePath, emitJs)
 
 	// Remove the diagnostics of files that import this file and
 	// any files that are referenced by it (directly or indirectly)
 	for referencingFilePath := range h.program.snapshot.referencedMap.getReferencedBy(filePath) {
-		if h.handleDtsMayChangeOfFileAndReferences(dtsMayChange, referencingFilePath, invalidateJsFiles) {
+		if h.handleDtsMayChangeOfFileAndReferences(dtsMayChange, referencingFilePath, invalidateJsFiles, emitJs) {
 			return true
 		}
 	}

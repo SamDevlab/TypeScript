@@ -1,0 +1,29 @@
+name: CP388 TypeScript #65962 incremental re-export tests
+on:
+  push:
+    branches: [lab/cp388-incremental-reexport-65962]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+      - name: Run targeted incremental re-export regression tests
+        working-directory: tsc
+        run: |
+          go test -v ./internal/execute/tsctests -run TestTscIncrementalReexportTypeValueChange
+      - name: Run full execute packages test suite
+        working-directory: tsc
+        run: |
+          go test ./internal/execute/...
