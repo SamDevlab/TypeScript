@@ -1,0 +1,29 @@
+name: CP379 TypeScript #65954 incremental shadow removal tests
+on:
+  push:
+    branches: [lab/cp379-incremental-shadow-65954]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+      - name: Run targeted incremental shadow removal test
+        working-directory: tsc
+        run: |
+          go test -v ./internal/execute/tsctests -run TestTscIncrementalShadowFileRemoved
+      - name: Run full execute packages test suite
+        working-directory: tsc
+        run: |
+          go test ./internal/execute/...

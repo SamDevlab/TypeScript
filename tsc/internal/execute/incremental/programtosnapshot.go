@@ -1,4 +1,4 @@
-package incremental
+﻿package incremental
 
 import (
 	"context"
@@ -118,20 +118,31 @@ func (t *toProgramSnapshot) computeProgramFileChanges() {
 			if t.oldProgram != nil {
 				if oldFileInfo, ok := t.oldProgram.snapshot.fileInfos.Load(file.PathKey()); ok {
 					signature = oldFileInfo.signature
-					if oldFileInfo.version != version || oldFileInfo.affectsGlobalScope != affectsGlobalScope || oldFileInfo.impliedNodeFormat != impliedNodeFormat {
-						t.snapshot.addFileToChangeSet(file.PathKey())
-					} else if oldReferences, _ := t.oldProgram.snapshot.referencedMap.getReferences(file.PathKey()); !newReferences.Equals(oldReferences) {
-						// Referenced files changed
-						t.snapshot.addFileToChangeSet(file.PathKey())
+					refsChanged := false
+					if oldReferences, _ := t.oldProgram.snapshot.referencedMap.getReferences(file.PathKey()); !newReferences.Equals(oldReferences) {
+						refsChanged = true
 					} else if newReferences != nil {
 						for refPath := range newReferences.Keys() {
 							if t.program.GetSourceFileByPath(refPath) == nil {
 								if _, ok := t.oldProgram.snapshot.fileInfos.Load(refPath); ok {
-									// Referenced file was deleted in the new program
-									t.snapshot.addFileToChangeSet(file.PathKey())
+									refsChanged = true
 									break
 								}
 							}
+						}
+					}
+					if oldFileInfo.version != version || oldFileInfo.affectsGlobalScope != affectsGlobalScope || oldFileInfo.impliedNodeFormat != impliedNodeFormat {
+						t.snapshot.addFileToChangeSet(file.PathKey())
+						if refsChanged && canCopySemanticDiagnostics {
+							signature = ""
+						}
+					} else if refsChanged {
+						// Referenced files changed or were deleted without modifying this file's text:
+						// reset the cached signature when semantic diagnostics can be copied so dependents
+						// re-check against the new resolution target without altering compiler-option change baselines.
+						t.snapshot.addFileToChangeSet(file.PathKey())
+						if canCopySemanticDiagnostics {
+							signature = ""
 						}
 					}
 				} else {
