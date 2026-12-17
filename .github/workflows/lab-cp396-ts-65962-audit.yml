@@ -1,0 +1,29 @@
+name: CP396 TypeScript #65962 complementary audit
+on:
+  push:
+    branches: [lab/cp396-ts-65962-full-audit]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  complementary-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+      - name: Run 100-file incremental re-export perf and over-invalidation audit
+        working-directory: tsc
+        run: |
+          go test -v ./internal/execute/tsctests -run TestTscIncrementalReexport100FilePerfAudit
+      - name: Run complementary compiler, project, ls, and execute suites
+        working-directory: tsc
+        run: |
+          go test ./internal/execute/... ./internal/project/... ./internal/ls/... ./internal/compiler/...
